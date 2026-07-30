@@ -1,0 +1,25 @@
+# Masina client configuration for a Raspberry Pi 5. Installed to
+# /etc/masina/config.txt; the client re-reads it only at startup.
+
+# Address of the ground station inside the WireGuard tunnel.
+host=10.253.0.3
+
+# Milliseconds without control packets before each fallback stage.
+STABILIZE_TIMEOUT=250
+FAILSAFE_TIMEOUT=10000
+LOCAL_TIMEOUT=300000
+
+# BCM GPIO number of the ELRS hand-over switch. Avoid 0 and 1, which the Pi
+# reserves for HAT identification.
+ELRS_SWITCH_PIN=17
+
+CONTROL_PORT=2223
+CAM_INFO_PORT=2224
+
+# UART carrying CRSF to the flight controller. /dev/ttyAMA0 is GPIO 14/15 and
+# requires dtoverlay=uart0-pi5; /dev/ttyAMA10 is the debug connector instead.
+SERIAL_PORT=/dev/ttyAMA0
+
+# Interface whose counters are reported as link throughput. Leave empty to sum
+# every interface except loopback.
+NET_IFACE=wwan0

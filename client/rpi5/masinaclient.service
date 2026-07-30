@@ -1,0 +1,18 @@
+[Unit]
+Description=QuadroFleet Masina client (CRSF bridge over 4G)
+Documentation=https://github.com/beep-systems/quadrofleet-masina
+Wants=network-online.target
+After=network-online.target wg-quick@wg0.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/masinaclient /etc/masina/config.txt
+Restart=always
+RestartSec=2
+
+# The control loop bridges CRSF frames on a 20 ms cadence, so keep it ahead of
+# routine userspace work.
+Nice=-10
+
+[Install]
+WantedBy=multi-user.target

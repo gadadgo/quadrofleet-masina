@@ -17,10 +17,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
-#include "/usr/include/asm-generic/termbits.h"
-#include "/usr/include/asm-generic/ioctls.h"
+#include <asm-generic/termbits.h>
+#include <asm-generic/ioctls.h>
 #include <errno.h>
 #include <cmath>
+#include <sstream>
+#include "platform.h"
+#include "utils.h"
 #define CRSF_CHANNEL_VALUE_MIN 172
 #define CRSF_CHANNEL_VALUE_1000 191
 #define CRSF_CHANNEL_VALUE_MID 992
@@ -37,18 +40,8 @@ int ELRS_SWITCH_PIN = 1;
 int CONTROL_PORT = 2223;
 int CAM_INFO_PORT = 2224;
 std::string hostname;
-
-int get_cpu_temperature();
-void getSignalStrength(int &rssi, int &snr);
-
-struct NetworkUsage
-{
-	unsigned long rx_bytes;
-	unsigned long tx_bytes;
-};
-
-NetworkUsage getNetworkUsage();
-std::string getServingCellInfo();
+std::string SERIAL_PORT = platform_default_serial_port();
+std::string NET_IFACE = platform_default_net_iface();
 
 bool readConfig(const std::string &filename)
 {
@@ -80,6 +73,10 @@ bool readConfig(const std::string &filename)
 				CONTROL_PORT = std::stoi(value);
 			else if (key == "CAM_INFO_PORT")
 				CAM_INFO_PORT = std::stoi(value);
+			else if (key == "SERIAL_PORT")
+				SERIAL_PORT = value;
+			else if (key == "NET_IFACE")
+				NET_IFACE = value;
 		}
 	}
 	return true;
@@ -159,16 +156,16 @@ void OIPCTelemetry()
 	{
 		const double interval = 0.5; // interval in seconds
 		const double bytes_to_kb = 1024.0;
-		NetworkUsage usage1 = getNetworkUsage();
+		NetworkUsage usage1 = getNetworkUsage(NET_IFACE);
 		std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(interval * 1000)));
-		NetworkUsage usage2 = getNetworkUsage();
+		NetworkUsage usage2 = getNetworkUsage(NET_IFACE);
 		unsigned long rx_diff = usage2.rx_bytes - usage1.rx_bytes;
 		unsigned long tx_diff = usage2.tx_bytes - usage1.tx_bytes;
 		unsigned long rx_kbps = static_cast<unsigned long>(rx_diff / bytes_to_kb / interval);
 		unsigned long tx_kbps = static_cast<unsigned long>(tx_diff / bytes_to_kb / interval);
 		int rssi = 0;
 		int snr = 0;
-		std::string telemetryString = "Temp: " + std::to_string(get_cpu_temperature()) + " C, R: " + std::to_string(rx_kbps) + " KB/s, T: " + std::to_string(tx_kbps) + " KB/s, RSSI: " + std::to_string(rssi) + ", SNR: " + std::to_string(snr) + "\n\0";
+		std::string telemetryString = "Temp: " + std::to_string(platform_cpu_temperature()) + " C, R: " + std::to_string(rx_kbps) + " KB/s, T: " + std::to_string(tx_kbps) + " KB/s, RSSI: " + std::to_string(rssi) + ", SNR: " + std::to_string(snr) + "\n\0";
 		sendto(sockfd, telemetryString.c_str(), telemetryString.length(), 0, (const struct sockaddr *)&serverAddr, sizeof(serverAddr));
 		telemetryString = getServingCellInfo();
 		sendto(sockfd, telemetryString.c_str(), telemetryString.length(), 0, (const struct sockaddr *)&serverAddr, sizeof(serverAddr));
@@ -178,9 +175,11 @@ void OIPCTelemetry()
 	close(sockfd);
 }
 
-int main()
+int main(int argc, char *argv[])
 {
-	if (!readConfig("/root/config.txt"))
+	const std::string configPath = argc > 1 ? argv[1] : platform_default_config_path();
+
+	if (!readConfig(configPath))
 	{
 		return 1;
 	}
@@ -192,27 +191,44 @@ int main()
 	std::cout << "STABILIZE_TIMEOUT: " << STABILIZE_TIMEOUT << std::endl;
 	std::cout << "CONTROL_PORT: " << CONTROL_PORT << std::endl;
 	std::cout << "CAM_INFO_PORT: " << CAM_INFO_PORT << std::endl;
+	std::cout << "SERIAL_PORT: " << SERIAL_PORT << std::endl;
+	std::cout << "NET_IFACE: " << (NET_IFACE.empty() ? "<all>" : NET_IFACE) << std::endl;
 
-	std::thread OIPCTelemetryThread(OIPCTelemetry);
+	// The serial port is opened before the telemetry thread starts so that a
+	// missing or misconfigured UART can still exit cleanly.
+	int serialPort = open(SERIAL_PORT.c_str(), O_RDWR | O_NOCTTY);
+	if (serialPort < 0)
+	{
+		std::cerr << "Failed to open serial port " << SERIAL_PORT << ": " << strerror(errno) << std::endl;
+		return 1;
+	}
 
-	int serialPort = open("/dev/ttyS2", O_RDWR);
 	int baudrate = 420000;
 	struct termios2 tio;
-	ioctl(serialPort, TCGETS2, &tio);
-	tio.c_cflag &= ~CBAUD;
-	tio.c_cflag |= BOTHER;
+	if (ioctl(serialPort, TCGETS2, &tio) != 0)
+	{
+		perror("Failed to read serial port settings");
+		close(serialPort);
+		return 1;
+	}
+
+	// CRSF runs at a non-standard 420000 baud, which requires BOTHER plus an
+	// explicit speed rather than one of the Bxxx constants.
+	tio.c_cflag = BOTHER | CLOCAL | HUPCL | CREAD | CS8;
 	tio.c_ispeed = baudrate;
 	tio.c_ospeed = baudrate;
-	tio.c_cc[VTIME] = 10;
-	tio.c_cc[VMIN] = 64;
-
-	tio.c_cflag = 7344;
 	tio.c_iflag = 0;
 	tio.c_oflag = 0;
 	tio.c_lflag = 0;
+	tio.c_cc[VTIME] = 10;
+	tio.c_cc[VMIN] = 64;
 
 	if (ioctl(serialPort, TCSETS2, &tio) != 0)
-		printf("Serial error");
+	{
+		perror("Failed to apply serial port settings");
+		close(serialPort);
+		return 1;
+	}
 
 	// Set the serial port to non-blocking mode
 	int flags = fcntl(serialPort, F_GETFL, 0);
@@ -230,6 +246,8 @@ int main()
 		close(serialPort);
 		return 1;
 	}
+
+	std::thread OIPCTelemetryThread(OIPCTelemetry);
 
 	struct sockaddr_in serverAddr;
 	int sockfd = initializeSocket(hostname, CONTROL_PORT, serverAddr);
@@ -252,6 +270,7 @@ int main()
 		static uint8_t crsfPacket[26] = {0};
 		static auto lastValidPayload = std::chrono::high_resolution_clock::now();
 		static auto lastSentPayload = std::chrono::high_resolution_clock::now();
+		static bool elrsHandedOver = false;
 		uint8_t serialBuffer[128] = {0};
 
 		int serialReadBytes = read(serialPort, &serialBuffer, sizeof(serialBuffer));
@@ -294,9 +313,11 @@ int main()
 					if (elapsedTimeValid >= LOCAL_TIMEOUT)
 					{
 						// No data for 5m - Switch to local controller
-						// std::cerr << "LOCAL_TIMEOUT\n";
-						std::string command = "gpio clear " + std::to_string(ELRS_SWITCH_PIN);
-						std::system(command.c_str());
+						if (!elrsHandedOver)
+						{
+							platform_gpio_write(ELRS_SWITCH_PIN, 0);
+							elrsHandedOver = true;
+						}
 					}
 					else if (elapsedTimeValid >= FAILSAFE_TIMEOUT)
 					{
@@ -346,6 +367,7 @@ int main()
 			else if (bytesRead == 26)
 			{
 				lastValidPayload = std::chrono::high_resolution_clock::now();
+				elrsHandedOver = false;
 
 				memcpy(crsfPacket, rxBuffer, 26);
 			} else {

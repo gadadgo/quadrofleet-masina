@@ -7,7 +7,7 @@
 #include <cstring>
 #include <algorithm>
 
-const std::string SERIAL_PORT = "/dev/ttyUSB2";
+const std::string DEFAULT_SERIAL_PORT = "/dev/ttyUSB2";
 const std::string AT_COMMAND = "AT+QENG=\"servingcell\"\r\n";
 
 int configure_serial_port(int fd)
@@ -89,13 +89,15 @@ std::string read_serial_response(int fd)
     return important_line;
 }
 
-int main()
+int main(int argc, char *argv[])
 {
-    int fd = open(SERIAL_PORT.c_str(), O_RDWR | O_NOCTTY);
-    
+    const std::string device = argc > 1 ? argv[1] : DEFAULT_SERIAL_PORT;
+
+    int fd = open(device.c_str(), O_RDWR | O_NOCTTY);
+
     if (fd == -1)
     {
-        std::cerr << "Open error: " << strerror(errno) << std::endl;
+        std::cerr << "Open error on " << device << ": " << strerror(errno) << std::endl;
         return 1;
     }
 
